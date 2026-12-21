@@ -4,15 +4,15 @@ build-backend = "setuptools.build_meta"
 
 [tool.cibuildwheel]
 build = [
-    "cp39-manylinux_x86_64",
-    "cp310-manylinux_x86_64",
-    "cp311-manylinux_x86_64",
-    "cp312-manylinux_x86_64",
-    "cp313-manylinux_x86_64",
-    "cp314-manylinux_x86_64",
-    "cp314t-manylinux_x86_64",
-    "cp315-manylinux_x86_64",
-    "cp315t-manylinux_x86_64",
+    "cp39-manylinux_*",
+    "cp310-manylinux_*",
+    "cp311-manylinux_*",
+    "cp312-manylinux_*",
+    "cp313-manylinux_*",
+    "cp314-manylinux_*",
+    "cp314t-manylinux_*",
+    "cp315-manylinux_*",
+    "cp315t-manylinux_*",
 ]
 test-extras = "test"
 test-command = "python -m unittest discover cbitstruct"
