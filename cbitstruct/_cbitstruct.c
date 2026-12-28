@@ -55,7 +55,9 @@ static int fast_strtoi(const char* str, const char** end)
     int val = 0;
 
     while (*str && *str >= '0' && *str <= '9') {
-        val = val * 10 + (*str++ - '0');
+        int digit = *str++ - '0';
+        // stop at INT_MAX instead of overflowing
+        val = val > (INT_MAX - digit) / 10 ? INT_MAX : val * 10 + digit;
     }
 
     *end = str;
@@ -156,6 +158,10 @@ static CompiledFormat c_compile_format(const char* fmt)
         }
         if (compiled.descs[i].type == 'p' || compiled.descs[i].type == 'P') {
             compiled.npadding++;
+        }
+        // leave room for the bit offset inside of the first byte
+        if (compiled.descs[i].bits > INT_MAX - 16 - compiled.nbits) {
+            goto invalid;
         }
         compiled.nbits += compiled.descs[i].bits;
         fmt = end;
@@ -308,13 +314,13 @@ static void c_pack(
         bit += desc->bits;
 
         if (desc->type == 'p') {
-            if (fill_padding) {
+            if (fill_padding && desc->bits > 0) {
                 c_bitcpy(out, bitoff, 0, desc->bits);
             }
             continue;
         }
         else if (desc->type == 'P') {
-            if (fill_padding) {
+            if (fill_padding && desc->bits > 0) {
                 c_bitset(out, bitoff, desc->bits);
             }
             continue;
@@ -729,7 +735,9 @@ static PyObject* CompiledFormat_pack_raw(
         goto exit;
     }
 
-    PyBytes_AS_STRING(bytes)[nbytes - 1] = 0;
+    if (nbytes > 0) {
+        PyBytes_AS_STRING(bytes)[nbytes - 1] = 0;
+    }
     c_pack((uint8_t*)PyBytes_AS_STRING(bytes), elements, compiled_fmt, 0, true);
 
 exit:
@@ -738,6 +746,17 @@ exit:
     }
 
     return bytes;
+}
+
+// Check that 'nbits' bits starting at bit 'offset' are inside of a buffer
+// of 'len' bytes. Written without additions so that it cannot overflow.
+static bool bits_in_buffer(Py_ssize_t len, Py_ssize_t offset, int nbits)
+{
+    if (offset < 0 || offset / 8 > len) {
+        return false;
+    }
+    int nbytes = ((int)(offset % 8) + nbits + 7) / 8;
+    return nbytes <= len - offset / 8;
 }
 
 static PyObject* CompiledFormat_pack_into_raw(
@@ -750,7 +769,6 @@ static PyObject* CompiledFormat_pack_into_raw(
 {
     ParsedElement elements_stack[SMALL_FORMAT_OPTIMIZATION];
     ParsedElement* elements = elements_stack;
-    bool use_stack = compiled_fmt.ndescs <= SMALL_FORMAT_OPTIMIZATION;
     PyObject* return_value = NULL;
 
     int expected_size = compiled_fmt.ndescs - compiled_fmt.npadding;
@@ -768,14 +786,18 @@ static PyObject* CompiledFormat_pack_into_raw(
         goto exit;
     }
 
-    int nbytes = (compiled_fmt.nbits + 7) / 8;
-    if (buffer->len < nbytes) {
+    if (!bits_in_buffer(buffer->len, offset, compiled_fmt.nbits)) {
         PyErr_Format(
-            PyExc_TypeError, "required a buffer of at least %d bytes", nbytes);
+            PyExc_TypeError,
+            "pack_into() of %d bits at bit offset %zd does not fit in a "
+            "buffer of %zd bytes",
+            compiled_fmt.nbits,
+            offset,
+            buffer->len);
         goto exit;
     }
 
-    if (!use_stack) {
+    if (compiled_fmt.ndescs > SMALL_FORMAT_OPTIMIZATION) {
         elements = PyMem_RawMalloc(compiled_fmt.ndescs * sizeof(ParsedElement));
         if (!elements) {
             PyErr_NoMemory();
@@ -788,13 +810,19 @@ static PyObject* CompiledFormat_pack_into_raw(
         goto exit;
     }
 
-    c_pack((uint8_t*)buffer->buf, elements, compiled_fmt, offset, fill_padding);
+    c_pack(
+        (uint8_t*)buffer->buf + offset / 8,
+        elements,
+        compiled_fmt,
+        (int)(offset % 8),
+        fill_padding);
 
     return_value = Py_None;
     Py_INCREF(Py_None);
 
 exit:
-    if (!use_stack && elements) {
+    // on an early error 'elements' still points to the stack
+    if (elements != elements_stack) {
         PyMem_RawFree(elements);
     }
 
@@ -999,12 +1027,14 @@ CompiledFormat_unpack_from_impl(PyCompiledFormatObject *self,
         return NULL;
     }
 
-    int nbytes = (self->compiled_fmt.nbits + offset + 7) / 8;
-    if (data->len < nbytes) {
+    if (!bits_in_buffer(data->len, offset, self->compiled_fmt.nbits)) {
         PyErr_Format(
             PyExc_TypeError,
-            "unpack() requires a buffer of at least %d bytes",
-            nbytes);
+            "unpack() of %d bits at bit offset %zd requires a larger buffer "
+            "(got %zd bytes)",
+            self->compiled_fmt.nbits,
+            offset,
+            data->len);
         return NULL;
     }
 
@@ -1017,7 +1047,11 @@ CompiledFormat_unpack_from_impl(PyCompiledFormatObject *self,
         }
     }
 
-    c_unpack(elements, data->buf, self->compiled_fmt, offset);
+    c_unpack(
+        elements,
+        (const uint8_t*)data->buf + offset / 8,
+        self->compiled_fmt,
+        (int)(offset % 8));
     PyObject* return_value =
         parsed_elements_to_python(elements, self->compiled_fmt);
 
@@ -1694,6 +1728,11 @@ byteswap_impl(PyObject *module, PyObject *fmt, Py_buffer *data,
         goto exit;
     }
 
+    if (offset < 0 || offset > data->len) {
+        PyErr_SetString(PyExc_ValueError, "byteswap() offset is out of range");
+        goto exit;
+    }
+
     length = PyObject_Length(fmt);
     if (length < 0) {
         goto exit;
@@ -1705,7 +1744,7 @@ byteswap_impl(PyObject *module, PyObject *fmt, Py_buffer *data,
         goto exit;
     }
 
-    long sum = 0;
+    Py_ssize_t sum = 0;
     if (PyUnicode_Check(fmt)) {
         const char* cfmt = PyUnicode_AsUTF8(fmt);
         if (!cfmt) {
@@ -1731,19 +1770,31 @@ byteswap_impl(PyObject *module, PyObject *fmt, Py_buffer *data,
             }
 
             long len = PyLong_AsLong(item);
-            sum += len;
-            count_iter[i] = len;
             Py_DECREF(item);
             if (len == -1 && PyErr_Occurred()) {
                 goto exit;
             }
+            if (len < 0 || len > INT_MAX) {
+                PyErr_SetString(
+                    PyExc_ValueError, "bad value in byteswap format");
+                goto exit;
+            }
+            // checked for each item so that 'sum' cannot overflow
+            if (len > data->len - offset - sum) {
+                PyErr_SetString(
+                    PyExc_TypeError,
+                    "byteswap() requires a larger buffer after the offset");
+                goto exit;
+            }
+            sum += len;
+            count_iter[i] = (int)len;
         }
     }
 
-    if (sum > data->len) {
+    if (sum > data->len - offset) {
         PyErr_Format(
             PyExc_TypeError,
-            "byteswap() requires a buffer of at least %d bytes",
+            "byteswap() requires at least %zd bytes after the offset",
             sum);
         goto exit;
     }
