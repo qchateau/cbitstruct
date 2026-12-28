@@ -1,6 +1,6 @@
 name: Python package build and publish
 
-on: push
+on: [push, pull_request]
 
 jobs:
   build_sdist:
