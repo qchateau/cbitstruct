@@ -121,11 +121,11 @@ class BitstructApiTest(unittest.TestCase):
 
     def test_unpack_from_offset_out_of_range(self):
         # (2 ** 31 + n) * 8 is a 32 bit byte position, it overflowed an int
+        data = bytes(4)
+        compiled = cbitstruct.compile(FMT)
+        compiled_dict = cbitstruct.compile(FMT, NAMES)
         for offset in (-1, -8, -4096, 1, 8, 32, 2 ** 31, 2 ** 34, 2 ** 34 + 256, 2 ** 62):
             with self.subTest(offset=offset):
-                data = bytes(4)
-                compiled = cbitstruct.compile(FMT)
-                compiled_dict = cbitstruct.compile(FMT, NAMES)
                 with self.assertRaises(TypeError):
                     cbitstruct.unpack_from(FMT, data, offset)
                 with self.assertRaises(TypeError):
@@ -136,11 +136,11 @@ class BitstructApiTest(unittest.TestCase):
                     compiled_dict.unpack_from(data, offset)
 
     def test_pack_into_offset_out_of_range(self):
+        compiled = cbitstruct.compile(FMT)
+        compiled_dict = cbitstruct.compile(FMT, NAMES)
         for offset in (-1, -8, -4096, 1, 8, 32, 2 ** 31, 2 ** 34, 2 ** 34 + 256, 2 ** 62):
             with self.subTest(offset=offset):
                 buf = bytearray(b"\xff" * 4)
-                compiled = cbitstruct.compile(FMT)
-                compiled_dict = cbitstruct.compile(FMT, NAMES)
                 with self.assertRaises(TypeError):
                     cbitstruct.pack_into(FMT, buf, offset, 0)
                 with self.assertRaises(TypeError):

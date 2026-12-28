@@ -313,19 +313,14 @@ static void c_pack(
         uint64_t data = el->uint64;
         bit += desc->bits;
 
-        if (desc->bits == 0) {
-            // "p0" and "P0": c_bitcpy and c_bitset need at least one bit
-            continue;
-        }
-
         if (desc->type == 'p') {
-            if (fill_padding) {
+            if (fill_padding && desc->bits > 0) {
                 c_bitcpy(out, bitoff, 0, desc->bits);
             }
             continue;
         }
         else if (desc->type == 'P') {
-            if (fill_padding) {
+            if (fill_padding && desc->bits > 0) {
                 c_bitset(out, bitoff, desc->bits);
             }
             continue;
@@ -757,10 +752,10 @@ exit:
 // of 'len' bytes. Written without additions so that it cannot overflow.
 static bool bits_in_buffer(Py_ssize_t len, Py_ssize_t offset, int nbits)
 {
-    if (offset < 0 || nbits < 0 || offset / 8 > len) {
+    if (offset < 0 || offset / 8 > len) {
         return false;
     }
-    Py_ssize_t nbytes = ((Py_ssize_t)(offset % 8) + nbits + 7) / 8;
+    int nbytes = ((int)(offset % 8) + nbits + 7) / 8;
     return nbytes <= len - offset / 8;
 }
 
@@ -774,7 +769,6 @@ static PyObject* CompiledFormat_pack_into_raw(
 {
     ParsedElement elements_stack[SMALL_FORMAT_OPTIMIZATION];
     ParsedElement* elements = elements_stack;
-    bool use_stack = compiled_fmt.ndescs <= SMALL_FORMAT_OPTIMIZATION;
     PyObject* return_value = NULL;
 
     int expected_size = compiled_fmt.ndescs - compiled_fmt.npadding;
@@ -803,7 +797,7 @@ static PyObject* CompiledFormat_pack_into_raw(
         goto exit;
     }
 
-    if (!use_stack) {
+    if (compiled_fmt.ndescs > SMALL_FORMAT_OPTIMIZATION) {
         elements = PyMem_RawMalloc(compiled_fmt.ndescs * sizeof(ParsedElement));
         if (!elements) {
             PyErr_NoMemory();
@@ -1780,7 +1774,7 @@ byteswap_impl(PyObject *module, PyObject *fmt, Py_buffer *data,
             if (len == -1 && PyErr_Occurred()) {
                 goto exit;
             }
-            if (len < 0) {
+            if (len < 0 || len > INT_MAX) {
                 PyErr_SetString(
                     PyExc_ValueError, "bad value in byteswap format");
                 goto exit;
@@ -1792,13 +1786,8 @@ byteswap_impl(PyObject *module, PyObject *fmt, Py_buffer *data,
                     "byteswap() requires a larger buffer after the offset");
                 goto exit;
             }
-            if (len > INT_MAX) {
-                PyErr_SetString(
-                    PyExc_ValueError, "bad value in byteswap format");
-                goto exit;
-            }
             sum += len;
-            count_iter[i] = len;
+            count_iter[i] = (int)len;
         }
     }
 
