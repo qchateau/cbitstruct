@@ -18,18 +18,30 @@ jobs:
           path: dist/*.tar.gz
 
   build_wheels:
-    name: Build and test manylinux wheels
+    name: Build and test manylinux wheels (${{ matrix.arch }})
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        arch: [x86_64, riscv64]
 
     steps:
       - uses: actions/checkout@v7
 
+      - name: Set up QEMU
+        if: matrix.arch != 'x86_64'
+        uses: docker/setup-qemu-action@v4
+        with:
+          platforms: ${{ matrix.arch }}
+
       - name: Build wheels
         uses: pypa/cibuildwheel@v4.3.5
+        env:
+          CIBW_ARCHS_LINUX: ${{ matrix.arch }}
 
       - uses: actions/upload-artifact@v7
         with:
-          name: wheel
+          name: wheel-${{ matrix.arch }}
           path: ./wheelhouse/*.whl
 
   publish_pypi:
